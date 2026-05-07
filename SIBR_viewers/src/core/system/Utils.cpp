@@ -27,7 +27,9 @@
 	#define ENABLE_VIRTUAL_TERMINAL_PROCESSING  0x0004
 	#endif
 #else
-	#include <nfd.h>
+	#ifndef SIBR_NO_NATIVEFILEDIALOG
+		#include <nfd.h>
+	#endif
 	#include <libgen.h>
 	#include <linux/limits.h>
 	#include <unistd.h>
@@ -427,6 +429,11 @@ namespace sibr
 
 		const FilePickerMode mode, const std::string & directoryPath, const std::string & extensionsAllowed) {
 
+	#ifdef SIBR_NO_NATIVEFILEDIALOG
+		SIBR_WRG << "Native file dialog support is unavailable in this build." << std::endl;
+		selectedElement.clear();
+		return false;
+	#else
 		nfdchar_t *outPath = NULL;
 		nfdresult_t result = NFD_CANCEL;
 		
@@ -453,6 +460,7 @@ namespace sibr
 		free(outPath);
 
 		return false;
+	#endif
 
 	}
 

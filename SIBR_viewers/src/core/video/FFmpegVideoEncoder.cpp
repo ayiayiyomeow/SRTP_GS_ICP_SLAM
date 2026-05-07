@@ -15,6 +15,7 @@
 #ifndef HEADLESS
 extern "C"
 {
+#include <libavutil/error.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
@@ -38,12 +39,7 @@ namespace sibr {
 	) : filepath(_filepath), fps(_fps), _forceResize(forceResize)
 	{
 #ifndef HEADLESS
-		/** Init FFMPEG, registering available codec plugins. */
 		if (!ffmpegInitDone) {
-			SIBR_LOG << "[FFMPEG] Registering all." << std::endl;
-			// Ignore next line warning.
-#pragma warning(suppress : 4996)
-			av_register_all();
 			ffmpegInitDone = true;
 		}
 		
@@ -74,16 +70,29 @@ namespace sibr {
 	void FFVideoEncoder::close()
 	{
 #ifndef HEADLESS
+		if (pCodecCtx) {
+			encode(nullptr);
+		}
+
 		if (av_write_trailer(pFormatCtx) < 0) {
 			SIBR_WRG << "[FFMPEG] Can not av_write_trailer " << std::endl;
 		}
 
-		if (video_st) {
-			avcodec_close(video_st->codec);
-			av_free(frameYUV);
+		if (frameYUV) {
+			av_frame_free(&frameYUV);
 		}
-		avio_close(pFormatCtx->pb);
-		avformat_free_context(pFormatCtx);
+		if (pkt) {
+			av_packet_free(&pkt);
+		}
+		if (pCodecCtx) {
+			avcodec_free_context(&pCodecCtx);
+		}
+		if (pFormatCtx) {
+			if (!(pFormatCtx->oformat->flags & AVFMT_NOFILE) && pFormatCtx->pb) {
+				avio_closep(&pFormatCtx->pb);
+			}
+			avformat_free_context(pFormatCtx);
+		}
 
 		needFree = false;
 #endif
@@ -109,7 +118,11 @@ namespace sibr {
 		pFormatCtx = avformat_alloc_context();
 
 		fmt = av_guess_format(NULL, out_file, NULL);
-		pFormatCtx->oformat = fmt;
+		if (!fmt) {
+			SIBR_WRG << "[FFMPEG] Could not guess output format for " << filepath << std::endl;
+			return;
+		}
+		pFormatCtx->oformat = const_cast<AVOutputFormat*>(fmt);
 
 		const bool isH264 = pFormatCtx->oformat->video_codec == AV_CODEC_ID_H264;
 		if(isH264){
@@ -118,7 +131,7 @@ namespace sibr {
 			SIBR_LOG << "[FFMPEG] Found codec with ID " << pFormatCtx->oformat->video_codec << " (not H264)." << std::endl;
 		}
 		
-		if (avio_open(&pFormatCtx->pb, out_file, AVIO_FLAG_READ_WRITE) < 0) {
+		if (!(pFormatCtx->oformat->flags & AVFMT_NOFILE) && avio_open(&pFormatCtx->pb, out_file, AVIO_FLAG_READ_WRITE) < 0) {
 			SIBR_WRG << "[FFMPEG] Could not open file " << filepath << std::endl;
 			return;
 		}
@@ -136,7 +149,11 @@ namespace sibr {
 			return;
 		}
 
-		pCodecCtx = video_st->codec;
+		pCodecCtx = avcodec_alloc_context3(pCodec);
+		if (!pCodecCtx) {
+			SIBR_WRG << "[FFMPEG] Could not allocate codec context." << std::endl;
+			return;
+		}
 		pCodecCtx->codec_id = fmt->video_codec;
 		pCodecCtx->codec_type = AVMEDIA_TYPE_VIDEO;
 		pCodecCtx->pix_fmt = AV_PIX_FMT_YUV420P;
@@ -163,6 +180,11 @@ namespace sibr {
 		int res = avcodec_open2(pCodecCtx, pCodec, &param);
 		if(res < 0){
 			SIBR_WRG << "[FFMPEG] Failed to open encoder, error: " << res << std::endl;
+			return;
+		}
+		video_st->time_base = pCodecCtx->time_base;
+		if (avcodec_parameters_from_context(video_st->codecpar, pCodecCtx) < 0) {
+			SIBR_WRG << "[FFMPEG] Failed to export codec parameters to stream." << std::endl;
 			return;
 		}
 		// Write the file header.
@@ -229,17 +251,30 @@ namespace sibr {
 #ifndef HEADLESS
 	bool FFVideoEncoder::encode(AVFrame * frame)
 	{
-		int got_picture = 0;
-
-		int ret = avcodec_encode_video2(pCodecCtx, pkt, frameYUV, &got_picture);
+		int ret = avcodec_send_frame(pCodecCtx, frame);
 		if (ret < 0) {
 			SIBR_WRG << "[FFMPEG] Failed to encode frame." << std::endl;
 			return false;
 		}
-		if (got_picture == 1) {
+
+		while (true) {
+			ret = avcodec_receive_packet(pCodecCtx, pkt);
+			if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+				break;
+			}
+			if (ret < 0) {
+				SIBR_WRG << "[FFMPEG] Failed to receive encoded packet." << std::endl;
+				return false;
+			}
+
+			av_packet_rescale_ts(pkt, pCodecCtx->time_base, video_st->time_base);
 			pkt->stream_index = video_st->index;
-			ret = av_write_frame(pFormatCtx, pkt);
+			ret = av_interleaved_write_frame(pFormatCtx, pkt);
 			av_packet_unref(pkt);
+			if (ret < 0) {
+				SIBR_WRG << "[FFMPEG] Failed to write encoded packet." << std::endl;
+				return false;
+			}
 		}
 
 		return true;

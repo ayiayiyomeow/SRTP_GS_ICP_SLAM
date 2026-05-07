@@ -1,0 +1,28 @@
+# Folders producted by compiling(C++)
+build/
+bin/
+devel/
+sibr_local_build/
+.localdeps/
+SIBR_viewers/extlibs/
+SIBR_viewers/install/
+SIBR_viewers/reuse_build/
+
+# Python virtual environment and cache 
+venv/
+env/
+__pycache__/
+*.pyc
+
+# dataset and output results
+data/
+dataset/
+datasets/
+output/
+results/
+*.ply
+*.pcd
+*.obj
+
+# system dumps log(core dumps)
+core.*

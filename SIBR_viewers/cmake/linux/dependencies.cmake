@@ -124,7 +124,10 @@ sibr_addlibrary(
 
 # CLUSTER
 #find_package(embree 3.0 REQUIRED PATHS "/data/graphdeco/share/embree/usr/local/lib64/cmake/" )
-find_package(embree 3.0 )
+find_package(embree CONFIG QUIET)
+if(NOT embree_FOUND)
+    find_package(embree 3.0 QUIET)
+endif()
 
 ###################
 ## Find eigen3

@@ -20,10 +20,16 @@ include_directories(
 	${Boost_INCLUDE_DIRS}
 	${nanoflann_INCLUDE_DIRS}
 )
+
+set(SIBR_EMBREE_TARGET embree3)
+if(TARGET embree)
+	set(SIBR_EMBREE_TARGET embree)
+endif()
+
 if(WIN32)
 target_link_libraries(${PROJECT_NAME}
 	OpenMP::OpenMP_CXX
-	embree3
+	${SIBR_EMBREE_TARGET}
 	sibr_graphics
 	sibr_assets
 	nanoflann
@@ -31,7 +37,7 @@ target_link_libraries(${PROJECT_NAME}
 else()
 target_link_libraries(${PROJECT_NAME}
 	OpenMP::OpenMP_CXX
-	embree3
+	${SIBR_EMBREE_TARGET}
 # CLUSTER
 #	/data/graphdeco/share/tbb/lib64/libtbb.so
 	sibr_graphics
