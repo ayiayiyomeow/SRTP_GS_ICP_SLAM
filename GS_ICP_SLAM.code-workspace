@@ -1,0 +1,17 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../SplaTAM"
+		},
+		{
+			"path": "../Spiking-SplaTAM-SRTP"
+		},
+		{
+			"path": "../SpikingGS"
+		}
+	],
+	"settings": {}
+}

@@ -106,6 +106,20 @@ class Mapper(SLAMParameters):
         self.final_pose = slam.final_pose
         self.demo = slam.demo
         self.is_mapping_process_started = slam.is_mapping_process_started
+
+        self.use_spike = bool(getattr(slam, 'use_spike', False))
+        self.vth_opa_init = float(getattr(slam, 'vth_opa_init', 0.001))
+        self.vth_opa_lr = float(getattr(slam, 'vth_opa_lr', 0.0002))
+        self.spike_min_opacity = float(getattr(slam, 'spike_min_opacity', 1e-3))
+        self.max_spike_remove_ratio = float(getattr(slam, 'max_spike_remove_ratio', 0.3))
+
+        self.profile_mapping = bool(getattr(slam, "profile_mapping", False))
+        self.profile_warmup = int(getattr(slam, "profile_warmup", 50))
+        self._prof_n = 0
+        self._prof_render_ms = 0.0
+        self._prof_loss_ms = 0.0
+        self._prof_bw_ms = 0.0
+        self._prof_raster_ms = 0.0
     
     def run(self):
         self.mapping()
@@ -129,6 +143,10 @@ class Mapper(SLAMParameters):
         self.total_start_time_viewer = time.time()
         
         points, colors, rots, scales, z_values, trackable_filter = self.shared_new_gaussians.get_values()
+        self.gaussians.use_spike = self.use_spike
+        self.gaussians.vth_opa_init = self.vth_opa_init
+        self.gaussians.spike_min_opacity = self.spike_min_opacity
+        self.gaussians.max_spike_remove_ratio = self.max_spike_remove_ratio
         self.gaussians.create_from_pcd2_tensor(points, colors, rots, scales, z_values, trackable_filter)
         self.gaussians.spatial_lr_scale = self.scene_extent
         self.gaussians.training_setup(self)
@@ -216,8 +234,27 @@ class Mapper(SLAMParameters):
                     gt_depth_image = viewpoint_cam.depth_level_2.cuda()
                 
                 self.training=True
-                render_pkg = render_3(viewpoint_cam, self.gaussians, self.pipe, self.background, training_stage=self.training_stage)
-                
+                apply_spike = bool(self.use_spike and self.training)
+                do_prof = self.profile_mapping and self.train_iter >= self.profile_warmup
+                timing_out = {} if do_prof else None
+                if do_prof:
+                    ev_r0 = torch.cuda.Event(enable_timing=True)
+                    ev_r1 = torch.cuda.Event(enable_timing=True)
+                    ev_r0.record()
+                render_pkg = render_3(
+                    viewpoint_cam,
+                    self.gaussians,
+                    self.pipe,
+                    self.background,
+                    training_stage=self.training_stage,
+                    apply_spike_gate=apply_spike,
+                    timing_out=timing_out,
+                )
+                if do_prof:
+                    ev_r1.record()
+                    ev_r1.synchronize()
+                    t_render = ev_r0.elapsed_time(ev_r1)
+
                 depth_image = render_pkg["render_depth"]
                 image = render_pkg["render"]
                 viewspace_point_tensor, visibility_filter, radii = render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["radii"]
@@ -227,6 +264,10 @@ class Mapper(SLAMParameters):
                 # color_mask = torch.tile(mask, (3,1,1))
                 gt_image = gt_image * mask
                 
+                if do_prof:
+                    ev_l0 = torch.cuda.Event(enable_timing=True)
+                    ev_l1 = torch.cuda.Event(enable_timing=True)
+                    ev_l0.record()
                 # Loss
                 Ll1_map, Ll1 = l1_loss(image, gt_image)
                 L_ssim_map, L_ssim = ssim(image, gt_image)
@@ -238,8 +279,24 @@ class Mapper(SLAMParameters):
                 loss_d = Ll1_d
                 
                 loss = loss_rgb + 0.1*loss_d
-                
+                if do_prof:
+                    ev_l1.record()
+                    ev_l1.synchronize()
+                    t_loss = ev_l0.elapsed_time(ev_l1)
+                    ev_b0 = torch.cuda.Event(enable_timing=True)
+                    ev_b1 = torch.cuda.Event(enable_timing=True)
+                    ev_b0.record()
                 loss.backward()
+                if do_prof:
+                    ev_b1.record()
+                    ev_b1.synchronize()
+                    t_bwd = ev_b0.elapsed_time(ev_b1)
+                    tr = float(timing_out.get("raster_fwd_ms", 0.0)) if timing_out else 0.0
+                    self._prof_n += 1
+                    self._prof_render_ms += t_render
+                    self._prof_loss_ms += t_loss
+                    self._prof_bw_ms += t_bwd
+                    self._prof_raster_ms += tr
                 with torch.no_grad():
                     if self.train_iter % 200 == 0:  # 200
                         self.gaussians.prune_large_and_transparent(0.005, self.prune_th)
@@ -259,6 +316,17 @@ class Mapper(SLAMParameters):
                 self.training = False
                 self.train_iter += 1
                 # torch.cuda.empty_cache()
+        if self.profile_mapping and self._prof_n > 0:
+            n = float(self._prof_n)
+            print(
+                f"[Mapper CUDA profile] use_spike={self.use_spike}  warmup_skipped={self.profile_warmup}  samples={self._prof_n}"
+            )
+            print(
+                f"  mean ms: render_3(full)={self._prof_render_ms/n:.4f}  loss_fwd={self._prof_loss_ms/n:.4f}  backward={self._prof_bw_ms/n:.4f}"
+            )
+            print(
+                f"  mean ms: raster_fwd_only={self._prof_raster_ms/n:.4f}  render3_non_raster≈{(self._prof_render_ms - self._prof_raster_ms)/n:.4f}"
+            )
         if self.verbose:
             while True:
                 self.run_viewer(False)
@@ -416,8 +484,15 @@ class Mapper(SLAMParameters):
             psnrs = np.array(psnrs)
             ssims = np.array(ssims)
             lpips = np.array(lpips)
-            
-            print(f"PSNR: {psnrs.mean():.2f}\nSSIM: {ssims.mean():.3f}\nLPIPS: {lpips.mean():.3f}")
+
+            n_gaussians = int(self.gaussians.get_xyz.shape[0])
+            print(
+                f"Gaussians: {n_gaussians}\n"
+                f"Mapping iters: {self.train_iter}\n"
+                f"PSNR: {psnrs.mean():.2f}\n"
+                f"SSIM: {ssims.mean():.3f}\n"
+                f"LPIPS: {lpips.mean():.3f}"
+            )
 
 def mse2psnr(x):
     return -10.*torch.log(x)/torch.log(torch.tensor(10.))

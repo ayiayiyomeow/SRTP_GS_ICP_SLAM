@@ -43,6 +43,15 @@ class GS_ICP_SLAM(SLAMParameters):
         self.test = args.test
         self.save_results = args.save_results
         self.rerun_viewer = args.rerun_viewer
+
+        self.use_spike = bool(getattr(args, 'use_spike', False))
+        self.vth_opa_init = float(getattr(args, 'vth_opa_init', 0.001))
+        self.vth_opa_lr = float(getattr(args, 'vth_opa_lr', 0.0002))
+        self.spike_min_opacity = float(getattr(args, 'spike_min_opacity', 1e-3))
+        self.max_spike_remove_ratio = float(getattr(args, 'max_spike_remove_ratio', 0.3))
+
+        self.profile_mapping = bool(getattr(args, "profile_mapping", False))
+        self.profile_warmup = int(getattr(args, "profile_warmup", 50))
         
         if self.rerun_viewer:
             print("Rerun viewer is not implemented in the unlimited case!")
@@ -242,6 +251,24 @@ if __name__ == "__main__":
     parser.add_argument("--test", default=None)
     parser.add_argument("--save_results", action='store_true', default=None)
     parser.add_argument("--rerun_viewer", action="store_true", default=False)
+    parser.add_argument("--use_spike", action="store_true", default=False,
+                        help="Enable spiking opacity gating + spike-aware pruning in mapping (Phase A)")
+    parser.add_argument("--vth_opa_init", type=float, default=0.001)
+    parser.add_argument("--vth_opa_lr", type=float, default=0.0002)
+    parser.add_argument("--spike_min_opacity", type=float, default=1e-3)
+    parser.add_argument("--max_spike_remove_ratio", type=float, default=0.3)
+    parser.add_argument(
+        "--profile_mapping",
+        action="store_true",
+        default=False,
+        help="Print Mapper CUDA timings (render_3, loss fwd, backward; plus raster_fwd inside render_3)",
+    )
+    parser.add_argument(
+        "--profile_warmup",
+        type=int,
+        default=50,
+        help="Skip first N mapping steps before accumulating --profile_mapping stats",
+    )
     args = parser.parse_args()
 
     gs_icp_slam = GS_ICP_SLAM(args)

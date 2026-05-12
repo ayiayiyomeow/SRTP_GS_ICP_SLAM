@@ -20,6 +20,7 @@ from utils.sh_utils import RGB2SH
 from simple_knn._C import distCUDA2
 from utils.graphics_utils import BasicPointCloud
 from utils.general_utils import strip_symmetric, build_scaling_rotation
+from utils.spiking_neuron import SpikingNeuron
 import matplotlib.pyplot as plt
 
 
@@ -67,6 +68,11 @@ class GaussianModel(nn.Module):
         self.percent_dense = 0
         self.spatial_lr_scale = 0
         self.setup_functions()
+
+        self.use_spike = False
+        self.vth_opa_init = 0.001
+        self.spike_min_opacity = 1e-3
+        self.max_spike_remove_ratio = 0.3
 
     def capture(self):
         return (
@@ -159,6 +165,13 @@ class GaussianModel(nn.Module):
         self.trackable_mask[(trackable_idxs)] = 1
         
         self.keyframe_idx = torch.ones((self.get_xyz.shape[0],1), dtype=torch.bool, device="cuda")
+
+        if getattr(self, 'use_spike', False):
+            v0 = float(getattr(self, 'vth_opa_init', 0.001))
+            self.register_parameter(
+                'Vth_opa',
+                nn.Parameter(torch.tensor([[v0]], device=self._xyz.device, dtype=torch.float32).requires_grad_(True)),
+            )
         
         torch.cuda.empty_cache()
     
@@ -227,6 +240,10 @@ class GaussianModel(nn.Module):
             {'params': [self._scaling], 'lr': training_args.scaling_lr, "name": "scaling"},
             {'params': [self._rotation], 'lr': training_args.rotation_lr, "name": "rotation"}
         ]
+
+        if getattr(self, 'use_spike', False) and hasattr(self, 'Vth_opa'):
+            vth_lr = float(getattr(training_args, 'vth_opa_lr', 0.0002))
+            l.append({'params': [self.Vth_opa], 'lr': vth_lr, 'name': 'Vth_opa'})
 
         self.optimizer = torch.optim.Adam(l, lr=0.0, eps=1e-15)
         
@@ -409,6 +426,8 @@ class GaussianModel(nn.Module):
     def _prune_optimizer(self, mask):
         optimizable_tensors = {}
         for group in self.optimizer.param_groups:
+            if group["name"] == "Vth_opa":
+                continue
             stored_state = self.optimizer.state.get(group['params'][0], None)
             if stored_state is not None:
                 stored_state["exp_avg"] = stored_state["exp_avg"][mask]
@@ -450,8 +469,13 @@ class GaussianModel(nn.Module):
     def cat_tensors_to_optimizer(self, tensors_dict):
         optimizable_tensors = {}
         for group in self.optimizer.param_groups:
+            name = group["name"]
+            if name == "Vth_opa":
+                continue
+            if name not in tensors_dict:
+                continue
             assert len(group["params"]) == 1
-            extension_tensor = tensors_dict[group["name"]]
+            extension_tensor = tensors_dict[name]
             stored_state = self.optimizer.state.get(group['params'][0], None)
             if stored_state is not None:
 
@@ -584,11 +608,28 @@ class GaussianModel(nn.Module):
         # grads[grads.isnan()] = 0.0
         # plt.hist(self.get_scaling.max(dim=1).values.detach().cpu().numpy()) # , bins=np.arange(0.,1.0,0.005)
         # plt.show()
-        prune_mask = (self.get_opacity < min_opacity).squeeze()
-        
-        if extent != None:
-            big_points_ws = self.get_scaling.max(dim=1).values > 0.1 * extent
-            prune_mask = torch.logical_or(prune_mask, big_points_ws)
+        big_mask = torch.zeros((self.get_xyz.shape[0],), dtype=torch.bool, device=self.get_xyz.device)
+        if extent is not None:
+            big_mask = self.get_scaling.max(dim=1).values > 0.1 * extent
+
+        if self.use_spike and getattr(self, 'Vth_opa', None) is not None:
+            raw = self.get_opacity
+            gated = SpikingNeuron.apply(raw, self.Vth_opa)
+            thr = float(getattr(self, 'spike_min_opacity', min_opacity))
+            low_mask = (gated.squeeze(-1) < thr)
+            max_ratio = float(getattr(self, 'max_spike_remove_ratio', 0.3))
+            n = low_mask.shape[0]
+            n_low = int(low_mask.sum().item())
+            if n > 0 and n_low > 0 and (n_low / float(n)) > max_ratio:
+                ntake = max(1, int(n * max_ratio))
+                sorted_idx = torch.argsort(gated.squeeze(-1))
+                low_mask = torch.zeros_like(low_mask)
+                low_mask[sorted_idx[:ntake]] = True
+            prune_mask = torch.logical_or(low_mask, big_mask)
+        else:
+            prune_mask = (self.get_opacity < min_opacity).squeeze()
+            if extent is not None:
+                prune_mask = torch.logical_or(prune_mask, big_mask)
         self.prune_points(prune_mask)
         
     def prune_large_and_transparent2(self, min_opacity, scaling_threshold, visibility_filter):

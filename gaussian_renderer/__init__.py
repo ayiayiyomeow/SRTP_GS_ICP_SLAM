@@ -14,8 +14,17 @@ import math
 from diff_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
 from scene.gaussian_model import GaussianModel
 from utils.sh_utils import eval_sh
+from utils.spiking_neuron import SpikingNeuron
 
-def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, override_color = None):
+
+def _render_opacity(pc: GaussianModel, apply_spike_gate: bool):
+    opacity = pc.get_opacity
+    if apply_spike_gate and getattr(pc, 'use_spike', False) and hasattr(pc, 'Vth_opa'):
+        opacity = SpikingNeuron.apply(opacity, pc.Vth_opa)
+    return opacity
+
+
+def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, override_color = None, apply_spike_gate=False):
     """
     Render the scene. 
     
@@ -52,7 +61,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
 
     means3D = pc.get_xyz
     means2D = screenspace_points
-    opacity = pc.get_opacity
+    opacity = _render_opacity(pc, apply_spike_gate)
 
     # If precomputed 3d covariance is provided, use it. If not, then it will be computed from
     # scaling / rotation by the rasterizer.
@@ -112,7 +121,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
             }
 
 def render_2(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, override_color = None, 
-           training_stage=0):
+           training_stage=0, apply_spike_gate=False):
     """
     Render the scene. 
     
@@ -156,7 +165,7 @@ def render_2(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor
 
     means3D = pc.get_xyz
     means2D = screenspace_points
-    opacity = pc.get_opacity
+    opacity = _render_opacity(pc, apply_spike_gate)
 
     # If precomputed 3d covariance is provided, use it. If not, then it will be computed from
     # scaling / rotation by the rasterizer.
@@ -216,11 +225,14 @@ def render_2(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor
             }
 
 def render_3(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, override_color = None, 
-           training_stage=0):
+           training_stage=0, apply_spike_gate=False, timing_out=None):
     """
     Render the scene. 
     
     Background tensor (bg_color) must be on GPU!
+
+    timing_out: optional dict; when provided, filled with ``raster_fwd_ms`` (CUDA time for the
+    ``GaussianRasterizer`` forward only, excluding SH/opacity prep and autograd).
     """
  
     # Create zero tensor. We will use it to make pytorch return gradients of the 2D (screen-space) means
@@ -260,7 +272,7 @@ def render_3(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor
 
     means3D = pc.get_xyz
     means2D = screenspace_points
-    opacity = pc.get_opacity
+    opacity = _render_opacity(pc, apply_spike_gate)
 
     # If precomputed 3d covariance is provided, use it. If not, then it will be computed from
     # scaling / rotation by the rasterizer.
@@ -290,7 +302,11 @@ def render_3(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor
         colors_precomp = override_color
     
     # print(means3D)
-    # Rasterize visible Gaussians to image, obtain their radii (on screen). 
+    # Rasterize visible Gaussians to image, obtain their radii (on screen).
+    if timing_out is not None:
+        ev_rs = torch.cuda.Event(enable_timing=True)
+        ev_re = torch.cuda.Event(enable_timing=True)
+        ev_rs.record()
     depth_image, rendered_image, radii, is_used = rasterizer(
         means3D = means3D,
         means2D = means2D,
@@ -300,6 +316,10 @@ def render_3(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor
         scales = scales,
         rotations = rotations,
         cov3D_precomp = cov3D_precomp)
+    if timing_out is not None:
+        ev_re.record()
+        ev_re.synchronize()
+        timing_out["raster_fwd_ms"] = ev_rs.elapsed_time(ev_re)
     # torch.cuda.empty_cache()
     # print(colors_precomp)
     # print(means3D)

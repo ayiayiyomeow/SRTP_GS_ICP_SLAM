@@ -128,5 +128,23 @@ cd SIBR_viewers
 ./install/bin/SIBR_remoteGaussian_app --rendering-size 1280 720
 ```
 
+## Spiking opacity (Phase A, optional)
+
+Mapping can use a learnable global threshold `Vth_opa` to gate opacities (SpikingGS-style) during **RGB/depth optimization**, plus spike-aware pruning every 200 iterations. Tracking (GICP) is unchanged; **trackable point selection still uses raw sigmoid opacity**.
+
+Enable on the Python entry you use (same flags for `gs_icp_slam.py` and `gs_icp_slam_unlimit.py`):
+
+```bash
+python -W ignore gs_icp_slam_unlimit.py --dataset_path dataset/Replica/room0 \
+  --config configs/Replica/caminfo.txt --output_path output/room0 --save_results \
+  --use_spike \
+  --vth_opa_init 0.001 --vth_opa_lr 0.0002 \
+  --spike_min_opacity 1e-3 --max_spike_remove_ratio 0.3
+```
+
+- `--use_spike`: turn on gating + pruning (default off, baseline unchanged).
+- `--spike_min_opacity`: gated opacity below this can be pruned (with cap).
+- `--max_spike_remove_ratio`: max fraction of Gaussians removed in one prune step for the spike-based low-opacity rule (oversized Gaussians are still removed as before).
+
 ## Docker
 Please see the README.md in the docker_files folder.

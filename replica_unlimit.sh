@@ -1,6 +1,10 @@
 OUTPUT_PATH="experiments/results"
 DATASET_PATH="dataset/Replica"
 
+# 可选：传给 gs_icp_slam_unlimit.py 的额外参数（勿加引号包住多个选项时需谨慎）。
+# 例：EXTRA_PYTHON_ARGS="--use_spike" bash replica_unlimit.sh office0
+EXTRA_PYTHON_ARGS="${EXTRA_PYTHON_ARGS:-}"
+
 str_pad() {
 
   local pad_length="$1" pad_string="$2" pad_type="$3"
@@ -55,7 +59,7 @@ run_()
     echo "run $dataset"
     python -W ignore gs_icp_slam_unlimit.py --dataset_path $DATASET_PATH/$dataset\
                                     --config $config\
-                                    --output_path $OUTPUT_PATH\
+                                    --output_path $OUTPUT_PATH/$dataset/results\
                                     --keyframe_th $keyframe_th\
                                     --knn_maxd $knn_maxd\
                                     --overlapped_th $overlapped_th\
@@ -63,7 +67,8 @@ run_()
                                     --trackable_opacity_th $trackable_opacity_th\
                                     --overlapped_th2 $overlapped_th2\
                                     --downsample_rate $downsample_rate\
-                                    --save_results
+                                    --save_results\
+                                    ${EXTRA_PYTHON_ARGS}
     wait
 }
 
@@ -93,15 +98,16 @@ run_replica()
     local trackable_opacity_th=$6
     local overlapped_th2=$7
     local downsample_rate=$8
+    shift 8
+    local scenes=("$@")
 
-    run_ "room0" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
-    run_ "room1" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
-    run_ "room2" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
-    run_ "office0" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
-    run_ "office1" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
-    run_ "office2" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
-    run_ "office3" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
-    run_ "office4" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
+    if [ ${#scenes[@]} -eq 0 ]; then
+        scenes=("room0" "room1" "room2" "office0" "office1" "office2" "office3" "office4")
+    fi
+
+    for scene in "${scenes[@]}"; do
+        run_ "$scene" "configs/Replica/caminfo.txt" $result_txt $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance $trackable_opacity_th $overlapped_th2 $downsample_rate
+    done
 }
 
 run_scannet()
@@ -143,4 +149,4 @@ keyframe_th=0.7
 
 
 run_replica $txt_file $keyframe_th $knn_maxd $overlapped_th $max_correspondence_distance \
-$trackable_opacity_th $overlapped_th2 $downsample_rate
+$trackable_opacity_th $overlapped_th2 $downsample_rate "$@"
